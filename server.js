@@ -3,6 +3,10 @@ const express = require('express');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const session = require('express-session');
+const MongoStore =
+  require('connect-mongo').MongoStore ||
+  require('connect-mongo').default ||
+  require('connect-mongo');
 const passport = require('passport');
 const connectDB = require('./config/db');
 const { configurePassport } = require('./config/passport');
@@ -12,12 +16,22 @@ const testRoutes = require('./routes/testRoutes');
 const { seedQuestionsIfEmpty } = require('./utils/seedQuestions');
 
 const app = express();
+const isProd = process.env.NODE_ENV === 'production';
+
+// Trust reverse proxy (Render, Heroku, etc.) for secure cookies over HTTPS
+app.set('trust proxy', 1);
 
 configurePassport();
 
 const allowedOrigin = (process.env.FRONTEND_URL || 'http://localhost:5173')
   .trim()
   .replace(/\/+$/, '');
+
+const mongoSessionUri = (
+  process.env.MONGODB_URI ||
+  process.env.MONGO_URI ||
+  ''
+).trim();
 
 // Middleware
 app.use(
@@ -36,10 +50,15 @@ app.use(
       'neet-mock-session-secret',
     resave: false,
     saveUninitialized: false,
+    store: MongoStore.create({
+      mongoUrl: mongoSessionUri,
+      collectionName: 'sessions',
+      ttl: 7 * 24 * 60 * 60,
+    }),
     cookie: {
       httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      sameSite: isProd ? 'none' : 'lax',
+      secure: isProd,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     },
   })

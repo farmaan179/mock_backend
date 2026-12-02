@@ -50,12 +50,15 @@ const generateRefreshToken = (user) => {
   );
 };
 
-const getCookieOptions = (maxAgeMs) => ({
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
-  maxAge: maxAgeMs,
-});
+const getCookieOptions = (maxAgeMs) => {
+  const isProd = process.env.NODE_ENV === 'production';
+  return {
+    httpOnly: true,
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
+    maxAge: maxAgeMs,
+  };
+};
 
 const setAuthCookies = (res, accessToken, refreshToken) => {
   const accessMaxAge = parseDurationMs(
@@ -72,10 +75,11 @@ const setAuthCookies = (res, accessToken, refreshToken) => {
 };
 
 const clearAuthCookies = (res) => {
+  const isProd = process.env.NODE_ENV === 'production';
   const baseOpts = {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    sameSite: isProd ? 'none' : 'lax',
+    secure: isProd,
   };
   res.clearCookie('accessToken', baseOpts);
   res.clearCookie('refreshToken', baseOpts);
