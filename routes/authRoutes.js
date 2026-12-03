@@ -59,7 +59,78 @@ const sendMailWithTimeout = (transportOptions, mailOptions, timeoutMs = 10000) =
   ]);
 };
 
+const sendViaHttpsEmailApi = async ({ to, name, resetUrl, smtpUser }) => {
+  const resendKey = (process.env.RESEND_API_KEY || '').trim();
+  const brevoKey = (process.env.BREVO_API_KEY || '').trim();
+  const fromEmail =
+    (process.env.EMAIL_FROM || '').trim() || smtpUser || 'onboarding@resend.dev';
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
+      <h2 style="color: #0d7377;">NEET Mock Portal Password Reset</h2>
+      <p>Hi ${name},</p>
+      <p>You requested a password reset for your NEET Mock Portal account. Click the link below to set a new password (valid for 1 hour):</p>
+      <p>
+        <a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#0d7377;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;">
+          Reset Password
+        </a>
+      </p>
+      <p>Or copy this URL into your browser:<br />${resetUrl}</p>
+      <p>If you did not request this, please ignore this email.</p>
+    </div>
+  `;
+
+  if (brevoKey) {
+    const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': brevoKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: 'NEET Mock Portal', email: fromEmail },
+        to: [{ email: to, name }],
+        subject: 'Password Reset Request - NEET Mock Portal',
+        htmlContent: html,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Brevo API error (${resp.status}): ${errText}`);
+    }
+    return true;
+  }
+
+  if (resendKey) {
+    const resp = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resendKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: `NEET Mock Portal <${fromEmail}>`,
+        to: [to],
+        subject: 'Password Reset Request - NEET Mock Portal',
+        html,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`Resend API error (${resp.status}): ${errText}`);
+    }
+    return true;
+  }
+
+  return false;
+};
+
 const sendPasswordResetEmail = async ({ smtpUser, smtpPass, to, name, resetUrl }) => {
+  const sentViaApi = await sendViaHttpsEmailApi({ to, name, resetUrl, smtpUser });
+  if (sentViaApi) return;
+
   const mailOptions = {
     from: `"NEET Mock Portal" <${smtpUser}>`,
     to,
@@ -424,13 +495,19 @@ router.post('/forgot-password', async (req, res) => {
       .trim()
       .replace(/^['"]|['"]$/g, '')
       .replace(/\s+/g, '');
+    const hasHttpsEmailApi = Boolean(
+      (process.env.BREVO_API_KEY || '').trim() ||
+        (process.env.RESEND_API_KEY || '').trim()
+    );
 
     const missingKeys = [];
-    if (!smtpUser || smtpUser.includes('your_gmail_address')) {
-      missingKeys.push('SMTP_USER');
-    }
-    if (!smtpPass || smtpPass.includes('your_gmail_app_password')) {
-      missingKeys.push('SMTP_PASS');
+    if (!hasHttpsEmailApi) {
+      if (!smtpUser || smtpUser.includes('your_gmail_address')) {
+        missingKeys.push('SMTP_USER');
+      }
+      if (!smtpPass || smtpPass.includes('your_gmail_app_password')) {
+        missingKeys.push('SMTP_PASS');
+      }
     }
 
     if (missingKeys.length > 0) {
