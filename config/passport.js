@@ -2,9 +2,26 @@ const passport = require('passport');
 const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const User = require('../models/User');
 
+const cleanEnv = (val) =>
+  String(val || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+
+const getGoogleCallbackUrl = () => {
+  const explicit = cleanEnv(process.env.GOOGLE_CALLBACK_URL);
+  if (explicit) return explicit;
+
+  const renderUrl = cleanEnv(process.env.RENDER_EXTERNAL_URL).replace(/\/+$/, '');
+  if (renderUrl) {
+    return `${renderUrl}/api/auth/google/callback`;
+  }
+
+  return 'http://localhost:5000/api/auth/google/callback';
+};
+
 const isGoogleOAuthConfigured = () => {
-  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  const clientId = cleanEnv(process.env.GOOGLE_CLIENT_ID);
+  const clientSecret = cleanEnv(process.env.GOOGLE_CLIENT_SECRET);
   return (
     Boolean(clientId) &&
     Boolean(clientSecret) &&
@@ -28,14 +45,15 @@ const configurePassport = () => {
   });
 
   if (isGoogleOAuthConfigured()) {
+    const callbackURL = getGoogleCallbackUrl();
+
     passport.use(
       new GoogleStrategy(
         {
-          clientID: process.env.GOOGLE_CLIENT_ID.trim(),
-          clientSecret: process.env.GOOGLE_CLIENT_SECRET.trim(),
-          callbackURL:
-            (process.env.GOOGLE_CALLBACK_URL || '').trim() ||
-            'http://localhost:5000/api/auth/google/callback',
+          clientID: cleanEnv(process.env.GOOGLE_CLIENT_ID),
+          clientSecret: cleanEnv(process.env.GOOGLE_CLIENT_SECRET),
+          callbackURL,
+          proxy: true,
         },
         async (_accessToken, _refreshToken, profile, done) => {
           try {
@@ -91,10 +109,13 @@ const configurePassport = () => {
         }
       )
     );
+
+    console.log(`Google OAuth callback URL configured: ${callbackURL}`);
   }
 };
 
 module.exports = {
   configurePassport,
   isGoogleOAuthConfigured,
+  getGoogleCallbackUrl,
 };

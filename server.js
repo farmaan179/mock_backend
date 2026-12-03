@@ -23,9 +23,10 @@ app.set('trust proxy', 1);
 
 configurePassport();
 
-const allowedOrigin = (process.env.FRONTEND_URL || 'http://localhost:5173')
-  .trim()
-  .replace(/\/+$/, '');
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:5173')
+  .split(',')
+  .map((origin) => origin.trim().replace(/^['"]|['"]$/g, '').replace(/\/+$/, ''))
+  .filter(Boolean);
 
 const mongoSessionUri = (
   process.env.MONGODB_URI ||
@@ -36,7 +37,14 @@ const mongoSessionUri = (
 // Middleware
 app.use(
   cors({
-    origin: allowedOrigin,
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/+$/, '');
+      if (allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
     credentials: true,
   })
 );

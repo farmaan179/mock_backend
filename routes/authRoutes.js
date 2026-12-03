@@ -16,10 +16,98 @@ const {
 
 const router = express.Router();
 
-const getFrontendUrl = () =>
-  (process.env.FRONTEND_URL || 'http://localhost:5173')
+const getFrontendUrl = () => {
+  const firstOrigin = (process.env.FRONTEND_URL || 'http://localhost:5173')
+    .split(',')[0]
     .trim()
+    .replace(/^['"]|['"]$/g, '')
     .replace(/\/+$/, '');
+  return firstOrigin || 'http://localhost:5173';
+};
+
+const isNetworkTimeoutError = (err) => {
+  const code = String(err?.code || '').toUpperCase();
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    ['ETIMEDOUT', 'ECONNREFUSED', 'ESOCKET', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNRESET'].includes(code) ||
+    msg.includes('timeout') ||
+    msg.includes('timed out')
+  );
+};
+
+const sendMailWithTimeout = (transportOptions, mailOptions, timeoutMs = 10000) => {
+  const transporter = nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    family: 4,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+    ...transportOptions,
+  });
+
+  return Promise.race([
+    transporter.sendMail(mailOptions),
+    new Promise((_, reject) => {
+      const timer = setTimeout(() => {
+        const err = new Error('SMTP connection timed out');
+        err.code = 'ETIMEDOUT';
+        transporter.close();
+        reject(err);
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }),
+  ]);
+};
+
+const sendPasswordResetEmail = async ({ smtpUser, smtpPass, to, name, resetUrl }) => {
+  const mailOptions = {
+    from: `"NEET Mock Portal" <${smtpUser}>`,
+    to,
+    subject: 'Password Reset Request - NEET Mock Portal',
+    html: `
+      <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
+        <h2 style="color: #0d7377;">NEET Mock Portal Password Reset</h2>
+        <p>Hi ${name},</p>
+        <p>You requested a password reset for your NEET Mock Portal account. Click the link below to set a new password (valid for 1 hour):</p>
+        <p>
+          <a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#0d7377;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;">
+            Reset Password
+          </a>
+        </p>
+        <p>Or copy this URL into your browser:<br />${resetUrl}</p>
+        <p>If you did not request this, please ignore this email.</p>
+      </div>
+    `,
+  };
+
+  try {
+    await sendMailWithTimeout(
+      {
+        port: 465,
+        secure: true,
+        auth: { user: smtpUser, pass: smtpPass },
+      },
+      mailOptions,
+      10000
+    );
+  } catch (primaryErr) {
+    if (!isNetworkTimeoutError(primaryErr)) {
+      throw primaryErr;
+    }
+
+    // Fallback to port 587 STARTTLS if port 465 is blocked/throttled by cloud host
+    await sendMailWithTimeout(
+      {
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        auth: { user: smtpUser, pass: smtpPass },
+      },
+      mailOptions,
+      10000
+    );
+  }
+};
 
 // Shared handler for /signup and /register
 const handleRegister = async (req, res) => {
@@ -331,8 +419,11 @@ router.post('/forgot-password', async (req, res) => {
     const frontendUrl = getFrontendUrl();
     const resetUrl = `${frontendUrl}/reset-password/${resetToken}`;
 
-    const smtpUser = (process.env.SMTP_USER || '').trim();
-    const smtpPass = (process.env.SMTP_PASS || '').trim().replace(/\s+/g, '');
+    const smtpUser = (process.env.SMTP_USER || '').trim().replace(/^['"]|['"]$/g, '');
+    const smtpPass = (process.env.SMTP_PASS || '')
+      .trim()
+      .replace(/^['"]|['"]$/g, '')
+      .replace(/\s+/g, '');
 
     const missingKeys = [];
     if (!smtpUser || smtpUser.includes('your_gmail_address')) {
@@ -353,34 +444,12 @@ router.post('/forgot-password', async (req, res) => {
       });
     }
 
-    const transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass,
-      },
-    });
-
-    await transporter.sendMail({
-      from: `"NEET Mock Portal" <${smtpUser}>`,
+    await sendPasswordResetEmail({
+      smtpUser,
+      smtpPass,
       to: user.email,
-      subject: 'Password Reset Request - NEET Mock Portal',
-      html: `
-        <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1f2937;">
-          <h2 style="color: #0d7377;">NEET Mock Portal Password Reset</h2>
-          <p>Hi ${user.name},</p>
-          <p>You requested a password reset for your NEET Mock Portal account. Click the link below to set a new password (valid for 1 hour):</p>
-          <p>
-            <a href="${resetUrl}" style="display:inline-block;padding:10px 18px;background:#0d7377;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:bold;">
-              Reset Password
-            </a>
-          </p>
-          <p>Or copy this URL into your browser:<br />${resetUrl}</p>
-          <p>If you did not request this, please ignore this email.</p>
-        </div>
-      `,
+      name: user.name,
+      resetUrl,
     });
 
     return res.status(200).json({
@@ -392,6 +461,15 @@ router.post('/forgot-password', async (req, res) => {
       user.resetPasswordExpires = null;
       await user.save({ validateBeforeSave: false }).catch(() => {});
     }
+    console.error('[Forgot Password SMTP Error]', error.code || 'ERR', error.message);
+
+    if (isNetworkTimeoutError(error)) {
+      return res.status(504).json({
+        message:
+          'Email server connection timed out on the backend host. Outbound Gmail SMTP (ports 465/587) may be blocked or unreachable from this server.',
+      });
+    }
+
     return res.status(500).json({
       message: error.message || 'Failed to send password reset email.',
     });
