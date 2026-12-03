@@ -81,6 +81,11 @@ const sendViaHttpsEmailApi = async ({ to, name, resetUrl, smtpUser }) => {
   `;
 
   if (brevoKey) {
+    if (brevoKey.startsWith('xsmtpsib-')) {
+      throw new Error(
+        'BREVO_API_KEY is an SMTP key (xsmtpsib-...). Please use an API key (xkeysib-...) from Brevo -> Settings -> SMTP & API -> API Keys.'
+      );
+    }
     const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
       headers: {
